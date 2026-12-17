@@ -5,7 +5,6 @@ library(dplyr)
 library(tidyr)
 library(htmltools)
 library(DT)
-library(plotly)
 
 # ── Flexible date parsing ───────────────────────────────────────────────────
 # data_processing.R used to read dates as plain CSV text ("09/01/2024"),
@@ -484,54 +483,87 @@ bar_colors_for <- function(n) {
 
 # ── Chart helpers ────────────────────────────────────────────────────────
 
-make_horiz_bar <- function(df, cat_col, val_col, colors = "#00274C", unit_label = "match") {
-  df <- df[order(df[[val_col]]), , drop = FALSE]  # ascending so the biggest bar plots on top
-  cats <- df[[cat_col]]
+# Charts are plain HTML/SVG (no plotly): they load instantly, work in
+# Shinylive/WebAssembly, and are readable by screen readers as-is.
+
+html_hbar <- function(df, cat_col, val_col, colors = "#00274C", unit_label = "match") {
+  df   <- df[order(-df[[val_col]]), , drop = FALSE]   # biggest bar on top
+  cats <- as.character(df[[cat_col]])
   vals <- df[[val_col]]
   
   bar_colors <- if (length(colors) > 1) {
     if (!is.null(names(colors))) unname(colors[cats]) else rep(colors, length.out = length(cats))
   } else {
-    colors
+    rep(colors, length(cats))
   }
   bar_colors[is.na(bar_colors)] <- "#cccccc"
+  mx <- max(vals, 1)
   
-  plot_ly(
-    x = vals,
-    y = factor(cats, levels = cats),
-    type = "bar",
-    orientation = "h",
-    marker = list(color = bar_colors),
-    hovertemplate = paste0("%{y}<br>%{x} ", unit_label, "s<extra></extra>")
-  ) |>
-    layout(
-      xaxis  = list(title = "", zeroline = FALSE, showgrid = TRUE, gridcolor = "#f0f2f5"),
-      yaxis  = list(title = "", automargin = TRUE),
-      margin = list(l = 10, r = 16, t = 10, b = 10),
-      font   = list(family = "Roboto Condensed, sans-serif", size = 12, color = "#333")
-    ) |>
-    config(displayModeBar = FALSE)
+  tags$div(
+    class = "hbar-chart", role = "list",
+    lapply(seq_along(cats), function(i) {
+      tags$div(
+        class = "hbar-row", role = "listitem",
+        title = paste0(cats[i], ": ", vals[i], " ", unit_label, if (vals[i] != 1) "s" else ""),
+        tags$div(class = "hbar-label", cats[i]),
+        tags$div(
+          class = "hbar-bar",
+          tags$div(class = "hbar-fill",
+                   style = paste0("width:", round(vals[i] / mx * 80, 1), "%;background:", bar_colors[i], ";")),
+          tags$span(class = "hbar-value", vals[i])
+        )
+      )
+    })
+  )
 }
 
-make_donut <- function(df, label_col, val_col, colors) {
-  labels <- df[[label_col]]
-  plot_ly(
-    labels = labels, values = df[[val_col]],
-    type = "pie", hole = 0.58,
-    # Shrink the pie inside its panel so the outside labels have room.
-    domain = list(x = c(0.2, 0.8), y = c(0.14, 0.86)),
-    automargin = TRUE,
-    marker = list(colors = unname(colors[labels]), line = list(color = "#ffffff", width = 2)),
-    textinfo = "label+value",
-    textposition = "outside",
-    hovertemplate = "%{label}: %{value} orgs<extra></extra>"
-  ) |>
-    layout(
-      showlegend = FALSE,
-      margin = list(l = 30, r = 30, t = 30, b = 30),
-      font   = list(family = "Roboto Condensed, sans-serif", size = 12, color = "#333")
-    ) |>
-    config(displayModeBar = FALSE)
+html_donut <- function(df, label_col, val_col, colors) {
+  labels <- as.character(df[[label_col]])
+  vals   <- df[[val_col]]
+  total  <- sum(vals)
+  cols   <- unname(colors[labels]); cols[is.na(cols)] <- "#cccccc"
+  pct    <- vals / total * 100
+  start  <- 25 - c(0, cumsum(pct))[seq_along(pct)]   # first slice starts at 12 o'clock
+  r      <- 15.91549430918954                          # circumference = 100
+  
+  slices <- lapply(seq_along(vals), function(i) {
+    tag("circle", list(
+      cx = "21", cy = "21", r = r, fill = "transparent",
+      stroke = cols[i], `stroke-width` = "6",
+      `stroke-dasharray` = paste(pct[i], 100 - pct[i]),
+      `stroke-dashoffset` = start[i],
+      tag("title", list(paste0(labels[i], ": ", vals[i])))
+    ))
+  })
+  
+  svg <- tag("svg", list(
+    class = "donut-svg", viewBox = "0 0 42 42", role = "img",
+    `aria-label` = paste0("Where our partners are located: ",
+                          paste0(labels, " ", vals, collapse = "; ")),
+    slices,
+    tag("text", list(x = "21", y = "21.2", `text-anchor` = "middle",
+                     `dominant-baseline` = "middle", `font-size` = "6.5",
+                     `font-weight` = "700", fill = "#00274C",
+                     format(total, big.mark = ","))),
+    tag("text", list(x = "21", y = "26", `text-anchor` = "middle",
+                     `font-size` = "2.6", fill = "#555555", "partners"))
+  ))
+  
+  legend <- tags$ul(
+    class = "donut-legend",
+    lapply(seq_along(vals), function(i) {
+      tags$li(
+        tags$span(class = "donut-swatch", style = paste0("background:", cols[i], ";")),
+        tags$span(
+          tags$strong(vals[i]), " ", labels[i],
+          tags$span(style = "color:#6b6b6b;",
+                    paste0(" (", ifelse(pct[i] < 1, "<1", round(pct[i])), "%)"))
+        )
+      )
+    })
+  )
+  
+  tags$div(class = "donut-wrap", svg, legend)
 }
 
 selected_tags_ui <- function(values, colors = NULL) {
@@ -547,12 +579,6 @@ selected_tags_ui <- function(values, colors = NULL) {
       tags$span(class = "selected-tag", style = style, v)
     })
   )
-}
-
-# Screen-reader text alternative for a chart: lists each category and value.
-sr_summary <- function(title, df, cat_col, val_col) {
-  tags$p(class = "visually-hidden",
-         paste0(title, ": ", paste0(df[[cat_col]], " ", df[[val_col]], collapse = "; "), "."))
 }
 
 stat_tile <- function(number, label, color = "#00274C") {
@@ -697,8 +723,8 @@ app_theme <- bs_theme(
   "border-radius-sm"        = "0.3rem",
   "card-border-width"       = "0",
   "card-box-shadow"         = "0 2px 14px rgba(0,0,0,0.07)",
-  base_font    = font_google("Roboto Condensed", local = FALSE),
-  heading_font = font_google("Roboto Condensed", local = FALSE)
+  base_font    = font_collection("Roboto Condensed", "sans-serif"),
+  heading_font = font_collection("Roboto Condensed", "sans-serif")
 )
 
 # ── About popup ───────────────────────────────────────────────────────────────
@@ -758,6 +784,10 @@ ui <- page_navbar(
   
   # ── Head: global CSS + listbox JS ─────────────────────────────────────────
   header = tags$head(
+    tags$link(rel = "preconnect", href = "https://fonts.googleapis.com"),
+    tags$link(rel = "preconnect", href = "https://fonts.gstatic.com", crossorigin = "anonymous"),
+    tags$link(rel = "stylesheet",
+              href = "https://fonts.googleapis.com/css2?family=Roboto+Condensed:wght@400;500;600;700;800&display=swap"),
     tags$style(HTML("
 
       /* ── Smoother sidebar collapse/expand ──────────────────────────────
@@ -869,6 +899,18 @@ ui <- page_navbar(
       .navbar-toggler { margin: 20px 32px; }
       /* Logo + title act as a home button back to the map */
       .brand-wrap { cursor: pointer; }
+
+      /* ── HTML charts (bars + donut) ───────────────────────────────────── */
+      .hbar-row { display: grid; grid-template-columns: minmax(90px, 42%) 1fr; gap: 10px; align-items: center; padding: 4px 0; }
+      .hbar-label { font-size: 15px; color: #333; line-height: 1.25; }
+      .hbar-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .hbar-fill { height: 20px; border-radius: 4px; min-width: 3px; flex: 0 0 auto; }
+      .hbar-value { font-size: 15px; font-weight: 700; color: #1a1a1a; }
+      .donut-wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 20px; padding: 6px 0; }
+      .donut-svg { width: 210px; height: 210px; flex: 0 0 auto; }
+      .donut-legend { list-style: none; margin: 0; padding: 0; font-size: 15px; }
+      .donut-legend li { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: #333; }
+      .donut-swatch { width: 14px; height: 14px; border-radius: 3px; flex: 0 0 auto; }
 
       /* ── Accessibility helpers ────────────────────────────────────────── */
       label.control-label:has(> .visually-hidden) { margin: 0; }
@@ -1602,8 +1644,7 @@ ui <- page_navbar(
             div(
               class = "chart-panel",
               tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "Where Our Partners Are Located"),
-              plotlyOutput("geo_donut", height = "340px"),
-              sr_summary("Where our partners are located", geo_counts |> filter(Geo.Bucket != "Unknown"), "Geo.Bucket", "n")
+              uiOutput("geo_donut")
             ),
             div(
               class = "chart-panel",
@@ -1612,8 +1653,7 @@ ui <- page_navbar(
                 style = "font-size: 15px;color:#6b6b6b;margin-top:-4px;margin-bottom:10px;",
                 "By number of partners working in that area"
               ),
-              plotlyOutput("top3_priority_bar", height = "220px"),
-              sr_summary("Top 3 community priority areas, by number of partners", top3_priorities_df, "Priority", "n")
+              uiOutput("top3_priority_bar")
             )
           )
         )
@@ -1634,8 +1674,7 @@ ui <- page_navbar(
             class = "chart-panel",
             style = "margin-bottom:18px;",
             tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", leaderboard_title),
-            plotlyOutput("leaderboard_bar", height = "320px"),
-            sr_summary(leaderboard_title, matches_leaderboard, "Org", "Matches")
+            uiOutput("leaderboard_bar")
           ),
           
           tags$div(
@@ -1645,8 +1684,7 @@ ui <- page_navbar(
             div(
               class = "chart-panel", style = "flex:2 1 260px;",
               tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "By Fiscal Year"),
-              plotlyOutput("fy_comparison_bar", height = "110px"),
-              sr_summary("Matches by fiscal year", recent_by_fy, "FY", "n")
+              uiOutput("fy_comparison_bar")
             )
           ),
           
@@ -1659,20 +1697,17 @@ ui <- page_navbar(
             div(
               class = "chart-panel",
               tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "Skill Areas"),
-              plotlyOutput("skill_recent_bar", height = "230px"),
-              sr_summary("Skill areas among recent matches", top_skills_recent, "Skill.Areas", "n")
+              uiOutput("skill_recent_bar")
             ),
             div(
               class = "chart-panel",
               tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "Forms of Engagement"),
-              plotlyOutput("engagement_recent_bar", height = "230px"),
-              sr_summary("Forms of engagement among recent matches", top_engagement_recent, "Forms.of.Engagement", "n")
+              uiOutput("engagement_recent_bar")
             ),
             div(
               class = "chart-panel",
               tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "Community Priorities"),
-              plotlyOutput("priority_recent_bar", height = "230px"),
-              sr_summary("Community priorities among recent matches", top_priorities_recent, "primary_group", "n")
+              uiOutput("priority_recent_bar")
             )
           )
         )
@@ -1716,7 +1751,7 @@ ui <- page_navbar(
             c("Data sources:", "Salesforce account records; the FY25\u2013FY26 match-tracking workbook (\u201cMatches (for GC Map).xlsx\u201d)"),
             c("Categorization:", "Community Priority and Skill Area groupings developed in partnership with Ginsberg Center staff (see Data Dictionary tab)"),
             c("Design:", "Built to the Ginsberg Center / University of Michigan brand style guide"),
-            c("Built with:", "R, Shiny, leaflet, plotly, bslib, and DT"),
+            c("Built with:", "R, Shiny, leaflet, bslib, and DT"),
             c("Questions or corrections?", "[Placeholder \u2014 add a contact email or feedback link.]")
           ))
         )
@@ -2365,41 +2400,41 @@ server <- function(input, output, session) {
   # All static/non-reactive - the underlying data doesn't depend on any
   # filter or selection, so these just render once per session.
   
-  output$geo_donut <- renderPlotly({
-    make_donut(
+  output$geo_donut <- renderUI({
+    html_donut(
       geo_counts |> filter(Geo.Bucket != "Unknown"),
       label_col = "Geo.Bucket", val_col = "n", colors = geo_colors
     )
   })
   
-  output$top3_priority_bar <- renderPlotly({
-    make_horiz_bar(top3_priorities_df, "Priority", "n", colors = group_colors, unit_label = "partner")
+  output$top3_priority_bar <- renderUI({
+    html_hbar(top3_priorities_df, "Priority", "n", colors = group_colors, unit_label = "partner")
   })
   
-  output$leaderboard_bar <- renderPlotly({
-    make_horiz_bar(matches_leaderboard, "Org", "Matches", colors = "#00274C", unit_label = "match")
+  output$leaderboard_bar <- renderUI({
+    html_hbar(matches_leaderboard, "Org", "Matches", colors = "#00274C", unit_label = "match")
   })
   
-  output$fy_comparison_bar <- renderPlotly({
-    make_horiz_bar(
+  output$fy_comparison_bar <- renderUI({
+    html_hbar(
       recent_by_fy, "FY", "n",
       colors = bar_colors_for(nrow(recent_by_fy)), unit_label = "match"
     )
   })
   
-  output$skill_recent_bar <- renderPlotly({
-    make_horiz_bar(top_skills_recent, "Skill.Areas", "n",
-                   colors = bar_colors_for(nrow(top_skills_recent)), unit_label = "match")
+  output$skill_recent_bar <- renderUI({
+    html_hbar(top_skills_recent, "Skill.Areas", "n",
+              colors = bar_colors_for(nrow(top_skills_recent)), unit_label = "match")
   })
   
-  output$engagement_recent_bar <- renderPlotly({
-    make_horiz_bar(top_engagement_recent, "Forms.of.Engagement", "n",
-                   colors = bar_colors_for(nrow(top_engagement_recent)), unit_label = "match")
+  output$engagement_recent_bar <- renderUI({
+    html_hbar(top_engagement_recent, "Forms.of.Engagement", "n",
+              colors = bar_colors_for(nrow(top_engagement_recent)), unit_label = "match")
   })
   
-  output$priority_recent_bar <- renderPlotly({
-    make_horiz_bar(top_priorities_recent, "primary_group", "n",
-                   colors = group_colors, unit_label = "match")
+  output$priority_recent_bar <- renderUI({
+    html_hbar(top_priorities_recent, "primary_group", "n",
+              colors = group_colors, unit_label = "match")
   })
 }
 
