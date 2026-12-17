@@ -316,7 +316,7 @@ scu_choices <- sort(unique(projects$UM.Connection[!is.na(projects$UM.Connection)
 group_colors <- c(
   "Animal Welfare"                                  = "#bab0ac",
   "Arts & Culture"                                   = "#e15759",
-  "Basic Needs & Material Assistance"                = "#9c755f",
+  "Basic Needs & Material Assistance"                = "#926d59",
   "Community Development & Organizational Capacity"  = "#76b7b2",
   "Economic Stability & Workforce Development"       = "#f28e2b",
   "Education & Learning"                             = "#4e79a7",
@@ -336,6 +336,19 @@ group_pal <- colorFactor(
   domain   = names(group_map),
   na.color = "#aaaaaa"
 )
+
+# Picks white or near-black text, whichever has higher WCAG contrast on a
+# given badge background (pastel group colors fail with white text).
+text_on <- function(bg) {
+  lum <- function(hex) {
+    rgb <- grDevices::col2rgb(hex)[, 1] / 255
+    lin <- ifelse(rgb <= 0.03928, rgb / 12.92, ((rgb + 0.055) / 1.055)^2.4)
+    sum(c(0.2126, 0.7152, 0.0722) * lin)
+  }
+  contrast <- function(a, b) (max(a, b) + 0.05) / (min(a, b) + 0.05)
+  l_bg <- lum(bg)
+  if (contrast(1, l_bg) >= contrast(lum("#1a1a1a"), l_bg)) "#ffffff" else "#1a1a1a"
+}
 
 # Single uniform color for map markers (no longer tied to focus-area group)
 marker_color <- "#00274C"
@@ -464,7 +477,7 @@ top3_priorities_df <- data.frame(
 
 
 brand_qualitative <- c("#00274C", "#FFCB05", "#9A3324", "#00B2A9", "#D86018",
-                       "#702082", "#407EC9", "#59a14f", "#e15759", "#9c755f")
+                       "#702082", "#407EC9", "#59a14f", "#e15759", "#926d59")
 
 bar_colors_for <- function(n) {
   rep(brand_qualitative, length.out = n)
@@ -496,7 +509,7 @@ make_horiz_bar <- function(df, cat_col, val_col, colors = "#00274C", unit_label 
       xaxis  = list(title = "", zeroline = FALSE, showgrid = TRUE, gridcolor = "#f0f2f5"),
       yaxis  = list(title = "", automargin = TRUE),
       margin = list(l = 10, r = 16, t = 10, b = 10),
-      font   = list(family = "Nunito Sans, sans-serif", size = 12, color = "#333")
+      font   = list(family = "Roboto Condensed, sans-serif", size = 12, color = "#333")
     ) |>
     config(displayModeBar = FALSE)
 }
@@ -517,7 +530,7 @@ make_donut <- function(df, label_col, val_col, colors) {
     layout(
       showlegend = FALSE,
       margin = list(l = 30, r = 30, t = 30, b = 30),
-      font   = list(family = "Nunito Sans, sans-serif", size = 12, color = "#333")
+      font   = list(family = "Roboto Condensed, sans-serif", size = 12, color = "#333")
     ) |>
     config(displayModeBar = FALSE)
 }
@@ -528,13 +541,19 @@ selected_tags_ui <- function(values, colors = NULL) {
     class = "selected-tags-row",
     lapply(values, function(v) {
       style <- if (!is.null(colors) && !is.na(colors[v])) {
-        paste0("background:", colors[v], "; color:#ffffff;")
+        paste0("background:", colors[v], "; color:", text_on(colors[v]), ";")
       } else {
         ""
       }
       tags$span(class = "selected-tag", style = style, v)
     })
   )
+}
+
+# Screen-reader text alternative for a chart: lists each category and value.
+sr_summary <- function(title, df, cat_col, val_col) {
+  tags$p(class = "visually-hidden",
+         paste0(title, ": ", paste0(df[[cat_col]], " ", df[[val_col]], collapse = "; "), "."))
 }
 
 stat_tile <- function(number, label, color = "#00274C") {
@@ -553,7 +572,7 @@ field_table <- function(rows) {
   tags$table(
     style = "width:100%; border-collapse:collapse; font-size: 15px;",
     tags$thead(
-      tags$tr(tags$th(style = th_style, "Field"), tags$th(style = th_style, "Description"))
+      tags$tr(tags$th(scope = "col", style = th_style, "Field"), tags$th(scope = "col", style = th_style, "Description"))
     ),
     tags$tbody(
       lapply(rows, function(r) {
@@ -578,17 +597,17 @@ make_label <- function(data) {
     
     group_line <- if (!is.na(grp))
       paste0("<div style='margin-top:5px;'><span style='background:", grp_col,
-             ";color:#fff;padding:2px 9px;border-radius:20px;font-size: 15px;font-weight:600;'>",
+             ";color:", text_on(grp_col), ";padding:2px 9px;border-radius:20px;font-size: 15px;font-weight:600;'>",
              grp, "</span></div>")
     else ""
     
     city_line <- if (!is.na(o$Billing.City) && o$Billing.City != "")
-      paste0("<div style='font-size: 15px;color:#888;margin-top:4px;'>",
+      paste0("<div style='font-size: 15px;color:#6b6b6b;margin-top:4px;'>",
              o$Billing.City, ", ", o$Billing.State.Province, "</div>")
     else ""
     
     HTML(paste0(
-      "<div style='font-family:Nunito Sans,sans-serif;padding:5px 7px;min-width:170px;'>",
+      "<div style='font-family:Roboto Condensed,sans-serif;padding:5px 7px;min-width:170px;'>",
       "<strong style='font-size: 15px;color:#1a1a1a;'>", htmlEscape(o$Account.Name), "</strong>",
       status_line, group_line, city_line,
       "</div>"
@@ -610,7 +629,7 @@ make_popup <- function(o) {
   
   group_badge <- if (!is.na(grp))
     paste0("<span style='background:", grp_col,
-           ";color:#fff;padding:3px 10px;border-radius:20px;font-size: 15px;font-weight:700;'>",
+           ";color:", text_on(grp_col), ";padding:3px 10px;border-radius:20px;font-size: 15px;font-weight:700;'>",
            grp, "</span>")
   else ""
   
@@ -625,7 +644,8 @@ make_popup <- function(o) {
   website_line <- if (!is.na(o$Website) && o$Website != "")
     paste0("<div style='margin-top:7px;'><a href='", o$Website,
            "' target='_blank' rel='noopener' style='font-size: 15px;color:#4e79a7;text-decoration:none;'>",
-           "\U0001F517 ", htmlEscape(o$Website), "</a></div>")
+           "<span aria-hidden='true'>\U0001F517</span> ", htmlEscape(o$Website),
+           "<span class='visually-hidden'> (opens in a new tab)</span></a></div>")
   else ""
   
   # ── Stats: all-time matches + partnership length ─────────────────────
@@ -633,12 +653,12 @@ make_popup <- function(o) {
     paste0("<strong style='color:#1a1a1a;'>", o$Total.Matches, "</strong> all-time match",
            if (o$Total.Matches != 1) "es" else "")
   else
-    "<span style='color:#bbb;font-style:italic;'>All-time match count coming soon</span>"
+    "<span style='color:#6b6b6b;font-style:italic;'>All-time match count coming soon</span>"
   
   since_text <- if (!is.na(o$Created.Date))
     paste0("<strong style='color:#1a1a1a;'>", format_partner_since(o$Created.Date), "</strong>")
   else
-    "<span style='color:#bbb;font-style:italic;'>Partnership length coming soon</span>"
+    "<span style='color:#6b6b6b;font-style:italic;'>Partnership length coming soon</span>"
   
   stats_line <- paste0(
     "<div style='font-size: 15px;color:#555;margin-top:8px;line-height:1.6;'>",
@@ -647,12 +667,12 @@ make_popup <- function(o) {
   )
   
   HTML(paste0(
-    "<div style='font-family:Nunito Sans,sans-serif;min-width:250px;max-width:320px;padding:6px 2px;'>",
+    "<div style='font-family:Roboto Condensed,sans-serif;min-width:250px;max-width:320px;padding:6px 2px;'>",
     "<div style='font-size: 15px;font-weight:700;color:#00274C;line-height:1.25;margin-bottom:9px;'>",
     htmlEscape(o$Account.Name), "</div>",
     "<div style='margin-bottom:4px;'>", status_badge, group_badge, "</div>",
     addr_line, website_line, stats_line,
-    "<div style='font-size: 15px;color:#bbb;margin-top:10px;border-top:1px solid #f0f0f0;padding-top:7px;'>",
+    "<div style='font-size: 15px;color:#6b6b6b;margin-top:10px;border-top:1px solid #f0f0f0;padding-top:7px;'>",
     "See sidebar for full details &amp; matches &rarr;</div>",
     "</div>"
   ))
@@ -678,8 +698,8 @@ app_theme <- bs_theme(
   "border-radius-sm"        = "0.3rem",
   "card-border-width"       = "0",
   "card-box-shadow"         = "0 2px 14px rgba(0,0,0,0.07)",
-  base_font    = font_google("Nunito Sans"),
-  heading_font = font_google("Nunito Sans")
+  base_font    = font_google("Roboto Condensed", local = FALSE),
+  heading_font = font_google("Roboto Condensed", local = FALSE)
 )
 
 # ── About popup ───────────────────────────────────────────────────────────────
@@ -723,10 +743,11 @@ about_modal <- function() {
 
 ui <- page_navbar(
   id       = "main_nav",
+  window_title = "Ginsberg Center Community Partners Map",
   title    = tags$span(
     class = "brand-wrap",
     style = "display:flex; align-items:end; gap:16px;",
-    tags$img(id = "brand-logo", src = "Edward-Ginsberg-Center_web-logo.png", height = "50", style = "display:block; margin-left: 70px;"),
+    tags$img(id = "brand-logo", src = "Edward-Ginsberg-Center_web-logo.png", height = "50", alt = "Edward Ginsberg Center logo", style = "display:block; margin-left: 70px;"),
     tags$span(
       class = "brand-text",
       style = "font-weight:700; letter-spacing:-0.2px; color:rgba(255,255,255,0.85); font-size: 16px;",
@@ -759,14 +780,14 @@ ui <- page_navbar(
          is covered by font-size-base in the theme above instead). */
       html { font-size: 15px; }
 
-      /* ── Nunito Sans everywhere ───────────────────────────────────────
+      /* ── Roboto Condensed everywhere ───────────────────────────────────────
          The theme sets it as the base and heading font; this also covers
          form controls, the map (labels, popups, legend), modals, and
          tables. Icon fonts are deliberately left alone. */
       body, button, input, select, textarea, option, table, .modal, .navbar,
       .leaflet-container, .leaflet-popup-content, .leaflet-tooltip,
       .info.legend, .dataTables_wrapper, .selectize-input, .selectize-dropdown {
-        font-family: 'Nunito Sans', sans-serif;
+        font-family: 'Roboto Condensed', sans-serif;
       }
 
       /* ── Base layout stabilization ────────────────────────────────────
@@ -850,6 +871,20 @@ ui <- page_navbar(
       /* Logo + title act as a home button back to the map */
       .brand-wrap { cursor: pointer; }
 
+      /* ── Accessibility helpers ────────────────────────────────────────── */
+      label.control-label:has(> .visually-hidden) { margin: 0; }
+      /* Form-control borders need 3:1 contrast against the page (WCAG 1.4.11) */
+      .selectize-input, .form-control, .form-select { border-color: #767676 !important; }
+      .form-check-input { border-color: #767676; }
+      .org-detail-drawer:focus { outline: none; }
+      @media (prefers-reduced-motion: reduce) {
+        :root { --bslib-sidebar-transition-duration: 0s; }
+        .org-detail-drawer, .leaflet-interactive, .close-panel-btn {
+          transition: none !important;
+        }
+        .leaflet-interactive:hover, .leaflet-interactive:active { transform: none; }
+      }
+
       /* ── Cards ──────────────────────────────────────────────────────── */
       .card { border: none !important; box-shadow: 0 2px 14px rgba(0,0,0,0.07); }
 
@@ -862,7 +897,7 @@ ui <- page_navbar(
 
       /* ── Community Priority / Engagement / Skill / SCU listboxes ──────── */
       #priority_filter, #engagement_filter, #skill_filter, #scu_filter {
-        border-radius: 8px !important; border: 1px solid #dde2e8 !important;
+        border-radius: 8px !important; border: 1px solid #767676 !important;
         font-size: 15px; overflow-y: auto;
       }
       #priority_filter option, #engagement_filter option,
@@ -884,7 +919,7 @@ ui <- page_navbar(
       .leaflet-popup-tip-container { display: none !important; }
       .leaflet-popup-close-button {
         top: 8px !important; right: 10px !important;
-        font-size: 17px !important; color: #999 !important;
+        font-size: 17px !important; color:#6b6b6b !important;
       }
 
       /* ── Map legend ─────────────────────────────────────────────────── */
@@ -933,7 +968,7 @@ ui <- page_navbar(
 
       /* ── Small helper text under a filter heading ───────────────────── */
       .filter-help {
-        font-size: 15px; color: #888; margin: 0 0 8px 0; line-height: 1.4;
+        font-size: 15px; color:#6b6b6b; margin: 0 0 8px 0; line-height: 1.4;
       }
 
       /* ── Org panel ──────────────────────────────────────────────────── */
@@ -1083,7 +1118,7 @@ ui <- page_navbar(
       }
       .stat-number { font-size: 26px; font-weight: 800; line-height: 1.1; }
       .stat-label {
-        font-size: 15px; font-weight: 600; color: #888;
+        font-size: 15px; font-weight: 600; color:#6b6b6b;
         text-transform: uppercase; letter-spacing: 0.06em; margin-top: 5px;
       }
       .chart-card-title {
@@ -1153,7 +1188,7 @@ ui <- page_navbar(
         var groupColors = {
           'Animal Welfare':                                 '#bab0ac',
           'Arts & Culture':                                  '#e15759',
-          'Basic Needs & Material Assistance':               '#9c755f',
+          'Basic Needs & Material Assistance':               '#926d59',
           'Community Development & Organizational Capacity': '#76b7b2',
           'Economic Stability & Workforce Development':      '#f28e2b',
           'Education & Learning':                            '#4e79a7',
@@ -1167,10 +1202,19 @@ ui <- page_navbar(
           'Social Justice & Equity':                         '#ff9d9a',
           'Youth Development':                               '#79706e'
         };
+        function readableText(hex) {
+          function lin(c) { c = c / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+          var L = 0.2126 * lin(parseInt(hex.substr(1, 2), 16)) +
+                  0.7152 * lin(parseInt(hex.substr(3, 2), 16)) +
+                  0.0722 * lin(parseInt(hex.substr(5, 2), 16));
+          var whiteContrast = 1.05 / (L + 0.05);
+          var darkContrast  = (L + 0.05) / (0.0103 + 0.05);
+          return whiteContrast >= darkContrast ? '#ffffff' : '#1a1a1a';
+        }
         $('#priority_filter option').each(function() {
           var col = groupColors[$(this).val()];
           if (col) {
-            $(this).css({ 'background-color': col, 'color': '#fff', 'font-weight': '600' });
+            $(this).css({ 'background-color': col, 'color': readableText(col), 'font-weight': '600' });
           }
         });
       });
@@ -1189,7 +1233,18 @@ ui <- page_navbar(
         var el = document.getElementById('org-detail-drawer');
         if (!el) return;
         el.classList.toggle('open', open);
+        el.setAttribute('aria-hidden', open ? 'false' : 'true');
+        // Move keyboard/screen-reader focus into the panel when it opens.
+        if (open) { setTimeout(function() { el.focus({preventScroll: true}); }, 350); }
       });
+
+      // Escape closes the organization panel (keyboard users).
+      $(document).on('keydown', function(e) {
+        if (e.key === 'Escape') { $('#deselect_org').click(); }
+      });
+
+      // Declare the page language for screen readers.
+      document.documentElement.setAttribute('lang', 'en');
 
       // Leaflet measures its container's size once, the moment it first
       // renders, and caches it - it does NOT notice on its own if that
@@ -1235,7 +1290,7 @@ ui <- page_navbar(
         # ── Organization search: jump straight to an account on the map ──
         tags$p(class = "sidebar-section-label", "Find an Organization"),
         selectizeInput(
-          "org_search", label = NULL,
+          "org_search", label = tags$span(class = "visually-hidden", "Search for an organization by name"),
           choices  = c("", sort(unique(map_orgs$Account.Name))),
           selected = "",
           width    = "100%",
@@ -1244,11 +1299,11 @@ ui <- page_navbar(
         tags$hr(style = "margin: 6px 0 16px 0; border-color: #e8edf2;"),
         
         # ── Filters now come first; the About box moved to the bottom ────
-        tags$div(class = "infographic-section-title", "Filters"),
-        uiOutput("map_result_count"),
+        tags$div(class = "infographic-section-title", role = "heading", `aria-level` = "2", "Filters"),
+        uiOutput("map_result_count", role = "status", `aria-live` = "polite"),
         tags$p(class = "sidebar-section-label", "Partner Status"),
         radioButtons(
-          "status_filter", label = NULL,
+          "status_filter", label = tags$span(class = "visually-hidden", "Partner Status"),
           choices = c("All", "Active", "Lead"), selected = "All", inline = TRUE
         ),
         tags$hr(style = "margin: 14px 0; border-color: #e8edf2;"),
@@ -1267,14 +1322,14 @@ ui <- page_navbar(
           style = "display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;",
           tags$p(class = "sidebar-section-label", style = "margin:0;", "Community Priority"),
           actionLink("clear_filter", "Clear",
-                     style = "font-size: 15px; color:#aaa; text-decoration:none;")
+                     style = "font-size: 15px; color:#6b6b6b; text-decoration:none;")
         ),
         tags$p(
-          style = "font-size: 15px; color:#bbb; margin-bottom:8px; line-height:1.4;",
+          style = "font-size: 15px; color:#6b6b6b; margin-bottom:8px; line-height:1.4;",
           "Hold Ctrl (Windows) or \u2318 Cmd (Mac) to select multiple."
         ),
         selectInput(
-          "priority_filter", label = NULL,
+          "priority_filter", label = tags$span(class = "visually-hidden", "Community Priority"),
           choices   = names(group_map), selected = NULL,
           multiple  = TRUE, selectize = FALSE, size = 8, width = "100%"
         ),
@@ -1295,7 +1350,7 @@ ui <- page_navbar(
           tags$p(class = "sidebar-section-label", style = "margin:0;", "Skill Area"),
           if (length(skill_choices) > 0)
             actionLink("clear_skill_filter", "Clear",
-                       style = "font-size: 15px; color:#aaa; text-decoration:none;")
+                       style = "font-size: 15px; color:#6b6b6b; text-decoration:none;")
         ),
         tags$p(
           class = "filter-help",
@@ -1304,25 +1359,25 @@ ui <- page_navbar(
         if (length(skill_choices) > 0) {
           tagList(
             tags$p(
-              style = "font-size: 15px; color:#bbb; margin-bottom:8px; line-height:1.4;",
+              style = "font-size: 15px; color:#6b6b6b; margin-bottom:8px; line-height:1.4;",
               "Hold Ctrl (Windows) or \u2318 Cmd (Mac) to select multiple."
             ),
             selectInput(
-              "skill_filter", label = NULL,
+              "skill_filter", label = tags$span(class = "visually-hidden", "Skill Area"),
               choices = skill_choices, selected = NULL,
               multiple = TRUE, selectize = FALSE, size = 5, width = "100%"
             ),
             uiOutput("skill_selected_tags")
           )
         } else
-          tags$p(style = "font-size: 15px;color:#bbb;font-style:italic;", "No match data available yet."),
+          tags$p(style = "font-size: 15px;color:#6b6b6b;font-style:italic;", "No match data available yet."),
         tags$hr(style = "margin: 14px 0; border-color: #e8edf2;"),
         tags$div(
           style = "display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;",
           tags$p(class = "sidebar-section-label", style = "margin:0;", "Form of Engagement"),
           if (length(engagement_choices) > 0)
             actionLink("clear_engagement_filter", "Clear",
-                       style = "font-size: 15px; color:#aaa; text-decoration:none;")
+                       style = "font-size: 15px; color:#6b6b6b; text-decoration:none;")
         ),
         tags$p(
           class = "filter-help",
@@ -1331,41 +1386,41 @@ ui <- page_navbar(
         if (length(engagement_choices) > 0) {
           tagList(
             tags$p(
-              style = "font-size: 15px; color:#bbb; margin-bottom:8px; line-height:1.4;",
+              style = "font-size: 15px; color:#6b6b6b; margin-bottom:8px; line-height:1.4;",
               "Hold Ctrl (Windows) or \u2318 Cmd (Mac) to select multiple."
             ),
             selectInput(
-              "engagement_filter", label = NULL,
+              "engagement_filter", label = tags$span(class = "visually-hidden", "Form of Engagement"),
               choices = engagement_choices, selected = NULL,
               multiple = TRUE, selectize = FALSE, size = 5, width = "100%"
             ),
             uiOutput("engagement_selected_tags")
           )
         } else
-          tags$p(style = "font-size: 15px;color:#bbb;font-style:italic;", "No match data available yet."),
+          tags$p(style = "font-size: 15px;color:#6b6b6b;font-style:italic;", "No match data available yet."),
         tags$hr(style = "margin: 14px 0; border-color: #e8edf2;"),
         tags$div(
           style = "display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;",
           tags$p(class = "sidebar-section-label", style = "margin:0;", "School / College / Unit"),
           if (length(scu_choices) > 0)
             actionLink("clear_scu_filter", "Clear",
-                       style = "font-size: 15px; color:#aaa; text-decoration:none;")
+                       style = "font-size: 15px; color:#6b6b6b; text-decoration:none;")
         ),
         if (length(scu_choices) > 0) {
           tagList(
             tags$p(
-              style = "font-size: 15px; color:#bbb; margin-bottom:8px; line-height:1.4;",
+              style = "font-size: 15px; color:#6b6b6b; margin-bottom:8px; line-height:1.4;",
               "Hold Ctrl (Windows) or \u2318 Cmd (Mac) to select multiple."
             ),
             selectInput(
-              "scu_filter", label = NULL,
+              "scu_filter", label = tags$span(class = "visually-hidden", "School, College, or Unit"),
               choices = scu_choices, selected = NULL,
               multiple = TRUE, selectize = FALSE, size = 5, width = "100%"
             ),
             uiOutput("scu_selected_tags")
           )
         } else
-          tags$p(style = "font-size: 15px;color:#bbb;font-style:italic;", "No match data available yet."),
+          tags$p(style = "font-size: 15px;color:#6b6b6b;font-style:italic;", "No match data available yet."),
         
         # ── Reopen the About popup ──────────────────────────────────────
         tags$hr(style = "margin: 18px 0; border-color: #e8edf2;"),
@@ -1383,11 +1438,15 @@ ui <- page_navbar(
         tags$div(
           id    = "org-detail-drawer",
           class = "org-detail-drawer",
+          role  = "region",
+          `aria-label` = "Organization details",
+          `aria-hidden` = "true",
+          tabindex = "-1",
           uiOutput("org_side_panel")
         ),
         tags$div(
           class = "map-hint-pill",
-          "\U0001F4CD Click a marker to see account details"
+          tags$span(`aria-hidden` = "true", "\U0001F4CD"), " Click a marker to see account details"
         )
       )
     )
@@ -1405,7 +1464,7 @@ ui <- page_navbar(
         padding = "16px",
         tags$p(class = "sidebar-section-label", style = "margin:0 0 4px 0;", "Has FY25/26 matches?"),
         radioButtons(
-          "problem_match_filter", label = NULL,
+          "problem_match_filter", label = tags$span(class = "visually-hidden", "Has FY25 or FY26 matches"),
           choices = c("All", "Yes", "No"), selected = "All", inline = TRUE
         ),
         tags$hr(style = "margin: 14px 0; border-color: #e8edf2;"),
@@ -1416,7 +1475,7 @@ ui <- page_navbar(
         card_header("Accounts with No Geographic Data"),
         card_body(
           tags$p(
-            style = "font-size: 15px; color:#888; margin-bottom:12px; line-height:1.45;",
+            style = "font-size: 15px; color:#6b6b6b; margin-bottom:12px; line-height:1.45;",
             "These accounts don't have a physical address on file, so they can't be placed on the map. ",
             "Click on a row to see their details and matched projects."
           ),
@@ -1438,7 +1497,7 @@ ui <- page_navbar(
             
             accordion_panel(
               "Accounts Data",
-              tags$p(style = "font-size: 15px;color:#888;margin-bottom:10px;",
+              tags$p(style = "font-size: 15px;color:#6b6b6b;margin-bottom:10px;",
                      "From ", tags$code("Accounts_wideCategories_Geocoded.csv"), ", one row per community partner."),
               field_table(list(
                 c("Account Name", "The organization's official name."),
@@ -1456,7 +1515,7 @@ ui <- page_navbar(
             
             accordion_panel(
               "Matches Data",
-              tags$p(style = "font-size: 15px;color:#888;margin-bottom:10px;",
+              tags$p(style = "font-size: 15px;color:#6b6b6b;margin-bottom:10px;",
                      "From ", tags$code("Matches_Final.csv"), ", built by ", tags$code("data_processing.R"),
                      " from the FY25-26 matches export. One row per (Org, Project, FY, tag) - a
                      match with 2 Skill Areas and 1 Form of Engagement becomes 3 rows here."),
@@ -1476,7 +1535,7 @@ ui <- page_navbar(
             
             accordion_panel(
               "Community Priority Groups",
-              tags$p(style = "font-size: 15px;color:#888;margin-bottom:10px;",
+              tags$p(style = "font-size: 15px;color:#6b6b6b;margin-bottom:10px;",
                      "The 15 values used for map coloring and the Community Priority filter, taken directly from
                      Category 1\u20139."),
               tags$ul(style = "font-size: 15px;color:#555;padding-left:18px;margin:0;",
@@ -1485,7 +1544,7 @@ ui <- page_navbar(
             
             accordion_panel(
               "Skill Area Groups",
-              tags$p(style = "font-size: 15px;color:#888;margin-bottom:10px;",
+              tags$p(style = "font-size: 15px;color:#6b6b6b;margin-bottom:10px;",
                      "The 9 values used for the Skill Area filter, taken directly from Skill Area 1\u20133."),
               tags$ul(style = "font-size: 15px;color:#555;padding-left:18px;margin:0;",
                       lapply(names(skill_group_map), tags$li))
@@ -1528,7 +1587,7 @@ ui <- page_navbar(
       # ── Section 1: Community Partners at a Glance ──────────────────────
       card(
         card_body(
-          tags$div(class = "infographic-section-title", "Community Partners at a Glance"),
+          tags$div(class = "infographic-section-title", role = "heading", `aria-level` = "2", "Community Partners at a Glance"),
           
           tags$div(
             class = "stat-tile-row",
@@ -1543,17 +1602,19 @@ ui <- page_navbar(
             col_widths = c(6, 6),
             div(
               class = "chart-panel",
-              tags$div(class = "chart-card-title", "Where Our Partners Are Located"),
-              plotlyOutput("geo_donut", height = "340px")
+              tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "Where Our Partners Are Located"),
+              plotlyOutput("geo_donut", height = "340px"),
+              sr_summary("Where our partners are located", geo_counts |> filter(Geo.Bucket != "Unknown"), "Geo.Bucket", "n")
             ),
             div(
               class = "chart-panel",
-              tags$div(class = "chart-card-title", "Top 3 Community Priority Areas"),
+              tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "Top 3 Community Priority Areas"),
               tags$p(
-                style = "font-size: 15px;color:#999;margin-top:-4px;margin-bottom:10px;",
+                style = "font-size: 15px;color:#6b6b6b;margin-top:-4px;margin-bottom:10px;",
                 "By number of partners working in that area"
               ),
-              plotlyOutput("top3_priority_bar", height = "220px")
+              plotlyOutput("top3_priority_bar", height = "220px"),
+              sr_summary("Top 3 community priority areas, by number of partners", top3_priorities_df, "Priority", "n")
             )
           )
         )
@@ -1564,17 +1625,18 @@ ui <- page_navbar(
       # ── Section 2: Matches Over Time ────────────────────────────────────
       card(
         card_body(
-          tags$div(class = "infographic-section-title", "Matches Over Time"),
+          tags$div(class = "infographic-section-title", role = "heading", `aria-level` = "2", "Matches Over Time"),
           tags$p(
-            style = "font-size: 15px;color:#888;margin-bottom:12px;",
+            style = "font-size: 15px;color:#6b6b6b;margin-bottom:12px;",
             "Fiscal years run July 1 \u2013 June 30 (e.g., FY26 = July 1, 2025 \u2013 June 30, 2026)."
           ),
           
           div(
             class = "chart-panel",
             style = "margin-bottom:18px;",
-            tags$div(class = "chart-card-title", leaderboard_title),
-            plotlyOutput("leaderboard_bar", height = "320px")
+            tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", leaderboard_title),
+            plotlyOutput("leaderboard_bar", height = "320px"),
+            sr_summary(leaderboard_title, matches_leaderboard, "Org", "Matches")
           ),
           
           tags$div(
@@ -1583,31 +1645,35 @@ ui <- page_navbar(
                       paste0("Matches in the Last 2 FYs (", paste(recent_fys, collapse = " + "), ")")),
             div(
               class = "chart-panel", style = "flex:2 1 260px;",
-              tags$div(class = "chart-card-title", "By Fiscal Year"),
-              plotlyOutput("fy_comparison_bar", height = "110px")
+              tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "By Fiscal Year"),
+              plotlyOutput("fy_comparison_bar", height = "110px"),
+              sr_summary("Matches by fiscal year", recent_by_fy, "FY", "n")
             )
           ),
           
           tags$p(
-            style = "font-size: 15px;color:#888;margin-bottom:10px;",
+            style = "font-size: 15px;color:#6b6b6b;margin-bottom:10px;",
             "Most common skill areas, forms of engagement, and community priorities among matches in the last 2 fiscal years:"
           ),
           layout_columns(
             col_widths = c(4, 4, 4),
             div(
               class = "chart-panel",
-              tags$div(class = "chart-card-title", "Skill Areas"),
-              plotlyOutput("skill_recent_bar", height = "230px")
+              tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "Skill Areas"),
+              plotlyOutput("skill_recent_bar", height = "230px"),
+              sr_summary("Skill areas among recent matches", top_skills_recent, "Skill.Areas", "n")
             ),
             div(
               class = "chart-panel",
-              tags$div(class = "chart-card-title", "Forms of Engagement"),
-              plotlyOutput("engagement_recent_bar", height = "230px")
+              tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "Forms of Engagement"),
+              plotlyOutput("engagement_recent_bar", height = "230px"),
+              sr_summary("Forms of engagement among recent matches", top_engagement_recent, "Forms.of.Engagement", "n")
             ),
             div(
               class = "chart-panel",
-              tags$div(class = "chart-card-title", "Community Priorities"),
-              plotlyOutput("priority_recent_bar", height = "230px")
+              tags$div(class = "chart-card-title", role = "heading", `aria-level` = "3", "Community Priorities"),
+              plotlyOutput("priority_recent_bar", height = "230px"),
+              sr_summary("Community priorities among recent matches", top_priorities_recent, "primary_group", "n")
             )
           )
         )
@@ -1622,7 +1688,7 @@ ui <- page_navbar(
       style = "max-width:800px; margin:0 auto; padding:8px 4px 24px;",
       card(
         card_body(
-          tags$div(class = "infographic-section-title", "About This Map"),
+          tags$div(class = "infographic-section-title", role = "heading", `aria-level` = "2", "About This Map"),
           tags$p(
             style = "font-size: 15px;color:#444;line-height:1.65;margin-bottom:14px;",
             "This site visualizes the Edward Ginsberg Center's community partnerships. It displays where our ",
@@ -1645,7 +1711,7 @@ ui <- page_navbar(
                     represented here. Treat this project as a current, evolving snapshot instead of a definitive record.")
           ),
           
-          tags$div(class = "infographic-section-title", style = "margin-top:24px;", "Credits"),
+          tags$div(class = "infographic-section-title", role = "heading", `aria-level` = "2", style = "margin-top:24px;", "Credits"),
           field_table(list(
             c("Built by:", "\u201cGinsberg Center Data & Evaluation Team\u201d"),
             c("Data sources:", "Salesforce account records; the FY25\u2013FY26 match-tracking workbook (\u201cMatches (for GC Map).xlsx\u201d)"),
@@ -1735,7 +1801,7 @@ server <- function(input, output, session) {
       tags$div(
         style = "margin-top:-8px; margin-bottom:14px;",
         actionLink("clear_all_filters", "Clear all filters",
-                   style = "font-size: 15px; color:#aaa; text-decoration:none;")
+                   style = "font-size: 15px; color:#6b6b6b; text-decoration:none;")
       )
     )
   })
@@ -2023,7 +2089,7 @@ server <- function(input, output, session) {
           ),
           if (!is.na(p$Completed))
             tags$span(
-              style = "font-size: 15px; color:#bbb; white-space:nowrap; margin-left:4px;",
+              style = "font-size: 15px; color:#6b6b6b; white-space:nowrap; margin-left:4px;",
               paste0("Completed: ", format(p$Completed, "%b %d, %Y"))
             )
         ),
@@ -2071,7 +2137,7 @@ server <- function(input, output, session) {
     # so these numbers can't be mistaken for the org's All-Time Matches.
     if (nrow(org_projects) == 0) {
       proj_html <- tags$p(
-        style = "color:#aaa; font-style:italic; font-size: 15px;",
+        style = "color:#6b6b6b; font-style:italic; font-size: 15px;",
         "No matched projects on record."
       )
     } else {
@@ -2079,7 +2145,7 @@ server <- function(input, output, session) {
       fy_groups <- split(seq_len(nrow(org_projects)), fy_key)
       proj_html <- tagList(
         tags$p(
-          style = "font-size: 15px; color:#888; margin:0 0 8px 0; line-height:1.4;",
+          style = "font-size: 15px; color:#6b6b6b; margin:0 0 8px 0; line-height:1.4;",
           "Matches by fiscal year (July 1 \u2013 June 30). These counts cover only the fiscal years in the match-tracking data, not the all-time total."
         ),
         lapply(names(fy_groups), function(fy) {
@@ -2105,7 +2171,8 @@ server <- function(input, output, session) {
         tags$div(class = "org-name", org_name),
         if (!is.na(org$Website) && org$Website != "")
           tags$a(class = "org-website", href = org$Website,
-                 target = "_blank", rel = "noopener noreferrer", org$Website),
+                 target = "_blank", rel = "noopener noreferrer", org$Website,
+                 tags$span(class = "visually-hidden", " (opens in a new tab)")),
         if (!is.na(org$Ginsberg.Partner.Status) && org$Ginsberg.Partner.Status != "")
           tags$span(
             style = paste0(
@@ -2131,7 +2198,7 @@ server <- function(input, output, session) {
           if (!is.na(org$Total.Matches))
             tags$p(style = "font-size: 16px;font-weight:700;color:#1a1a1a;margin:0;", org$Total.Matches)
           else
-            tags$p(style = "font-size: 15px;font-weight:500;color:#bbb;font-style:italic;margin:0;", "Coming soon")
+            tags$p(style = "font-size: 15px;font-weight:500;color:#6b6b6b;font-style:italic;margin:0;", "Coming soon")
         ),
         tags$div(
           tags$p(
@@ -2141,7 +2208,7 @@ server <- function(input, output, session) {
           if (!is.na(org$Created.Date))
             tags$p(style = "font-size: 15px;font-weight:700;color:#1a1a1a;margin:0;", format_partner_since(org$Created.Date))
           else
-            tags$p(style = "font-size: 15px;font-weight:500;color:#bbb;font-style:italic;margin:0;", "Coming soon")
+            tags$p(style = "font-size: 15px;font-weight:500;color:#6b6b6b;font-style:italic;margin:0;", "Coming soon")
         )
       ),
       
@@ -2171,7 +2238,7 @@ server <- function(input, output, session) {
                   bg <- group_pal(cat_to_group[cat])
                   tags$span(
                     style = paste0(
-                      "background:", bg, ";color:#fff;",
+                      "background:", bg, ";color:", text_on(bg), ";",
                       "padding:3px 10px;border-radius:20px;",
                       "font-size: 15px;font-weight:500;",
                       "margin:2px;display:inline-block;"
