@@ -80,8 +80,18 @@ no_geo_names <- c(
   "Peace Players: Detroit", "Power of Predestiny Ministries",
   "Rescue Mi Nature Now", "Washtenaw Association of Volunteer Coordinators",
   "What's Left Ypsilanti", "YpsiNICE", "Ypsi Can I Share", "Empact",
-  "Kingdom Builders", "Lesbian Media Club", "L√≠deres de la Comunidad"
+  "Kingdom Builders", "Lesbian Media Club", "L\u00edderes de la Comunidad"
 )
+# Any account that still has no coordinates (e.g. a failed geocode) is treated
+# as having no usable geographic data, so it appears on the "No Geographic
+# Data" tab instead of silently disappearing from both the map and that tab.
+# Next Chapter Bookclub of Saline was manually corrected above and now has
+# coordinates, so it comes off the list and goes back on the map.
+no_geo_names <- union(
+  setdiff(no_geo_names, "Next Chapter Bookclub of Saline"),
+  orgs$Account.Name[is.na(orgs$latitude) | is.na(orgs$longitude)]
+)
+
 # ── Upcoming fields (not in the data yet) ──────────────────────────────────
 # A field  coming later: a whole-number "total matches" count per org.
 if (!"Total.Matches" %in% names(orgs)) {
@@ -159,12 +169,21 @@ skill_to_group <- setNames(
 # ── Projects ──────────────────────────────────────────────────────────────────
 
 # Derives a fiscal year label (e.g. "FY25") from a completed-match date -
-# fiscal year runs July-June, so a date in Sept 2024 is FY25.
+# fiscal year runs July 1 - June 30, so a date in Sept 2024 is FY25.
 fy_label <- function(d) {
   yr     <- as.integer(format(d, "%Y"))
   mo     <- as.integer(format(d, "%m"))
   fy_end <- ifelse(mo >= 7, yr + 1, yr)
   ifelse(is.na(d), NA_character_, paste0("FY", sprintf("%02d", fy_end %% 100)))
+}
+
+# Display-name fix: "Internal Ginsberg Program" is now called
+# "Ginsberg-Sponsored Program". Applied on load so every filter, match card,
+# and choice list picks up the new name. Ideally also fix upstream in
+# data_processing.R so the CSV itself is correct at the source.
+rename_ginsberg_program <- function(x) {
+  ifelse(!is.na(x) & trimws(x) == "Internal Ginsberg Program",
+         "Ginsberg-Sponsored Program", x)
 }
 
 load_matches <- function(path = "Matches_Final.csv") {
@@ -181,9 +200,18 @@ load_matches <- function(path = "Matches_Final.csv") {
     mutate(
       Org       = `Account Name`,
       Project   = `Initiative: Initiative Name`,
+      `UM Connection`     = rename_ginsberg_program(`UM Connection`),
+      `Resource Offering` = rename_ginsberg_program(`Resource Offering`),
       Completed = parse_flexible_date(`Match Completed Date`),
-      FY        = fy_label(Completed)
-    )
+      FY        = fy_label(Completed),
+      # One key per individual match (Salesforce "Match Name"); falls back to
+      # the row number if a name is missing so no match is lost or merged.
+      Match     = ifelse(is.na(`Match: Match Name`) | trimws(as.character(`Match: Match Name`)) == "",
+                         paste0("row", row_number()),
+                         as.character(`Match: Match Name`))
+    ) |>
+    # Fully blank rows (no account) can't be attributed to a partner.
+    filter(!is.na(Org), trimws(Org) != "")
   
   skill_rows <- raw |>
     tidyr::pivot_longer(
@@ -193,7 +221,7 @@ load_matches <- function(path = "Matches_Final.csv") {
     filter(!is.na(Category), Category != "") |>
     transmute(Org, Project, Resource.Offering = `Resource Offering`,
               UM.Connection = `UM Connection`,
-              Offering = NA_character_, Completed, FY, Category)
+              Offering = NA_character_, Completed, FY, Category, Match)
   
   engagement_rows <- raw |>
     tidyr::pivot_longer(
@@ -204,9 +232,18 @@ load_matches <- function(path = "Matches_Final.csv") {
     filter(!is.na(Offering), Offering != "") |>
     transmute(Org, Project, Resource.Offering = `Resource Offering`,
               UM.Connection = `UM Connection`,
-              Offering, Completed, FY, Category = NA_character_)
+              Offering, Completed, FY, Category = NA_character_, Match)
   
-  bind_rows(skill_rows, engagement_rows)
+  # Matches with no Skill Area and no Form of Engagement still count as
+  # matches (they used to vanish from every count).
+  tagged_matches <- unique(c(skill_rows$Match, engagement_rows$Match))
+  untagged_rows <- raw |>
+    filter(!(Match %in% tagged_matches)) |>
+    transmute(Org, Project, Resource.Offering = `Resource Offering`,
+              UM.Connection = `UM Connection`,
+              Offering = NA_character_, Completed, FY, Category = NA_character_, Match)
+  
+  bind_rows(skill_rows, engagement_rows, untagged_rows)
 }
 
 projects <- load_matches()
@@ -216,6 +253,9 @@ projects_agg <- projects |>
   mutate(skill_group = skill_to_group[Category]) |>
   group_by(Org, Project, FY) |>
   summarise(
+    # Individual matches under this project in this fiscal year (e.g. six
+    # tutors under one "Literacy Tutoring" initiative = 6).
+    Match.Count = n_distinct(Match),
     Completed = if (all(is.na(Completed))) as.Date(NA) else min(Completed, na.rm = TRUE),
     # Resource Offering and UM Connection are both properties of the match.
     Resource.Offering = {
@@ -356,33 +396,54 @@ priority_counts <- sort(table(unlist(org_priority_groups)), decreasing = TRUE)
 top3_priorities <- head(priority_counts, 3)
 
 # -- Matches leaderboard (all-time, from the FY25+FY26 matches data) -----
-matches_leaderboard <- projects_agg |>
-  count(Org, name = "Matches") |>
-  arrange(desc(Matches)) |>
-  slice_head(n = 10)
+# The true all-time count lives in the Salesforce accounts file (Total.Matches).
+# Matches_Final.csv only covers the FY25-FY26 export, so counting rows there
+# is NOT all-time. Use Total.Matches when it has data; otherwise fall back to
+# the FY25-26 count and label the chart honestly.
+leaderboard_is_alltime <- any(!is.na(orgs$Total.Matches))
+
+matches_leaderboard <- if (leaderboard_is_alltime) {
+  orgs |>
+    filter(!is.na(Total.Matches)) |>
+    transmute(Org = Account.Name, Matches = as.integer(Total.Matches)) |>
+    arrange(desc(Matches)) |>
+    slice_head(n = 10)
+} else {
+  projects_agg |>
+    filter(!is.na(Org), Org != "") |>
+    count(Org, wt = Match.Count, name = "Matches") |>
+    arrange(desc(Matches)) |>
+    slice_head(n = 10)
+}
+
+leaderboard_title <- if (leaderboard_is_alltime) {
+  "Partners With the Most Matches (All-Time)"
+} else {
+  paste0("Partners With the Most Matches (", paste(sort(unique(projects$FY)), collapse = " + "), " only)")
+}
 
 # -- Last-2-FY summary -----------------------------------------------------
 recent_matches_agg <- projects_agg |> filter(FY %in% recent_fys)
-n_recent_matches    <- nrow(recent_matches_agg)
+n_recent_matches    <- sum(recent_matches_agg$Match.Count)
 
-recent_by_fy <- recent_matches_agg |> count(FY, name = "n")
+recent_by_fy <- recent_matches_agg |> count(FY, wt = Match.Count, name = "n")
 
 recent_matches_grouped <- recent_matches_agg |>
   left_join(orgs |> select(Account.Name, primary_group), by = c("Org" = "Account.Name"))
 
 
 top_priorities_recent <- recent_matches_grouped |>
-  filter(!is.na(primary_group)) |> count(primary_group, name = "n") |> arrange(desc(n))
+  filter(!is.na(primary_group)) |> count(primary_group, wt = Match.Count, name = "n") |> arrange(desc(n))
 
 top_skills_recent <- recent_matches_grouped |>
   filter(!is.na(Skill.Areas)) |>
   tidyr::separate_rows(Skill.Areas, sep = "; ") |>
-  count(Skill.Areas, name = "n") |> arrange(desc(n))
+  count(Skill.Areas, wt = Match.Count, name = "n") |> arrange(desc(n))
 
 top_engagement_recent <- recent_matches_grouped |>
   filter(!is.na(Forms.of.Engagement)) |>
   tidyr::separate_rows(Forms.of.Engagement, sep = "; ") |>
-  count(Forms.of.Engagement, name = "n") |> arrange(desc(n))
+  count(Forms.of.Engagement, wt = Match.Count, name = "n") |> arrange(desc(n))
 
 geo_colors <- c(
   "Southeast Michigan"  = "#00274C",  # Blue
@@ -435,7 +496,7 @@ make_horiz_bar <- function(df, cat_col, val_col, colors = "#00274C", unit_label 
       xaxis  = list(title = "", zeroline = FALSE, showgrid = TRUE, gridcolor = "#f0f2f5"),
       yaxis  = list(title = "", automargin = TRUE),
       margin = list(l = 10, r = 16, t = 10, b = 10),
-      font   = list(family = "Roboto Condensed, sans-serif", size = 12, color = "#333")
+      font   = list(family = "Nunito Sans, sans-serif", size = 12, color = "#333")
     ) |>
     config(displayModeBar = FALSE)
 }
@@ -445,6 +506,9 @@ make_donut <- function(df, label_col, val_col, colors) {
   plot_ly(
     labels = labels, values = df[[val_col]],
     type = "pie", hole = 0.58,
+    # Shrink the pie inside its panel so the outside labels have room.
+    domain = list(x = c(0.2, 0.8), y = c(0.14, 0.86)),
+    automargin = TRUE,
     marker = list(colors = unname(colors[labels]), line = list(color = "#ffffff", width = 2)),
     textinfo = "label+value",
     textposition = "outside",
@@ -452,8 +516,8 @@ make_donut <- function(df, label_col, val_col, colors) {
   ) |>
     layout(
       showlegend = FALSE,
-      margin = list(l = 10, r = 10, t = 10, b = 10),
-      font   = list(family = "Roboto Condensed, sans-serif", size = 12, color = "#333")
+      margin = list(l = 30, r = 30, t = 30, b = 30),
+      font   = list(family = "Nunito Sans, sans-serif", size = 12, color = "#333")
     ) |>
     config(displayModeBar = FALSE)
 }
@@ -524,7 +588,7 @@ make_label <- function(data) {
     else ""
     
     HTML(paste0(
-      "<div style='font-family:system-ui,-apple-system,sans-serif;padding:5px 7px;min-width:170px;'>",
+      "<div style='font-family:Nunito Sans,sans-serif;padding:5px 7px;min-width:170px;'>",
       "<strong style='font-size: 15px;color:#1a1a1a;'>", htmlEscape(o$Account.Name), "</strong>",
       status_line, group_line, city_line,
       "</div>"
@@ -564,12 +628,12 @@ make_popup <- function(o) {
            "\U0001F517 ", htmlEscape(o$Website), "</a></div>")
   else ""
   
-  # ── Stats: total matches + partnership length ────────────────────────
+  # ── Stats: all-time matches + partnership length ─────────────────────
   matches_text <- if (!is.na(o$Total.Matches))
-    paste0("<strong style='color:#1a1a1a;'>", o$Total.Matches, "</strong> match",
+    paste0("<strong style='color:#1a1a1a;'>", o$Total.Matches, "</strong> all-time match",
            if (o$Total.Matches != 1) "es" else "")
   else
-    "<span style='color:#bbb;font-style:italic;'>Match count coming soon</span>"
+    "<span style='color:#bbb;font-style:italic;'>All-time match count coming soon</span>"
   
   since_text <- if (!is.na(o$Created.Date))
     paste0("<strong style='color:#1a1a1a;'>", format_partner_since(o$Created.Date), "</strong>")
@@ -583,7 +647,7 @@ make_popup <- function(o) {
   )
   
   HTML(paste0(
-    "<div style='font-family:system-ui,-apple-system,sans-serif;min-width:250px;max-width:320px;padding:6px 2px;'>",
+    "<div style='font-family:Nunito Sans,sans-serif;min-width:250px;max-width:320px;padding:6px 2px;'>",
     "<div style='font-size: 15px;font-weight:700;color:#00274C;line-height:1.25;margin-bottom:9px;'>",
     htmlEscape(o$Account.Name), "</div>",
     "<div style='margin-bottom:4px;'>", status_badge, group_badge, "</div>",
@@ -614,13 +678,51 @@ app_theme <- bs_theme(
   "border-radius-sm"        = "0.3rem",
   "card-border-width"       = "0",
   "card-box-shadow"         = "0 2px 14px rgba(0,0,0,0.07)",
-  base_font    = font_google("Roboto Condensed"),
-  heading_font = font_google("Fjalla One")
+  base_font    = font_google("Nunito Sans"),
+  heading_font = font_google("Nunito Sans")
 )
+
+# ── About popup ───────────────────────────────────────────────────────────────
+# Shown automatically when the page first loads, and reopenable from the
+# "About this map" link at the bottom of the Map sidebar.
+about_map_box <- div(class = "about-box about-box-modal",
+                     tags$p("The Ginsberg Center began tracking community partner relationships in Salesforce in 2017.
+                  The data on this map comes from those Salesforce records, so the earliest relationship
+                  that may appear is January 2017."),
+                     tags$p("This map represents relationships documented in our Salesforce system and is not a
+                  complete history of the Ginsberg Center\u2019s work with community partners. Ginsberg
+                  Center has worked with communities and organizations for many years prior to adopting
+                  Salesforce, and some of our current relationships began before 2017. Likewise, some
+                  former community partners may no longer be active or may not appear because of how
+                  relationships are recorded in Salesforce."),
+                     tags$p("As a result, the number of years shown for a relationship may not reflect the full
+                  length of our relationship with a community partner. A relationship that began before
+                  2017, for example, may appear as beginning in 2017 because that is the earliest point
+                  represented in this dataset."),
+                     tags$p("We share this map as a way to visualize the community partnerships documented in our
+                  current data, not to define the full history, depth, or significance of Ginsberg
+                  Center\u2019s relationships with communities.")
+)
+
+about_modal <- function() {
+  modalDialog(
+    title     = "About the Map",
+    about_map_box,
+    size      = "l",
+    easyClose = TRUE,
+    footer    = tags$button(
+      type = "button", class = "btn btn-primary",
+      `data-dismiss` = "modal", `data-bs-dismiss` = "modal",
+      style = "background:#00274C; border-color:#00274C; color:#ffffff; font-weight:600;",
+      "Close and explore the map"
+    )
+  )
+}
 
 # ── UI ────────────────────────────────────────────────────────────────────────
 
 ui <- page_navbar(
+  id       = "main_nav",
   title    = tags$span(
     class = "brand-wrap",
     style = "display:flex; align-items:end; gap:16px;",
@@ -635,7 +737,7 @@ ui <- page_navbar(
   fillable = c("Map", "Accounts with No Geographic Data"),
   
   # ── Head: global CSS + listbox JS ─────────────────────────────────────────
-  tags$head(
+  header = tags$head(
     tags$style(HTML("
 
       /* ── Smoother sidebar collapse/expand ──────────────────────────────
@@ -656,6 +758,16 @@ ui <- page_navbar(
          (default Bootstrap elements with no font-size override, which
          is covered by font-size-base in the theme above instead). */
       html { font-size: 15px; }
+
+      /* ── Nunito Sans everywhere ───────────────────────────────────────
+         The theme sets it as the base and heading font; this also covers
+         form controls, the map (labels, popups, legend), modals, and
+         tables. Icon fonts are deliberately left alone. */
+      body, button, input, select, textarea, option, table, .modal, .navbar,
+      .leaflet-container, .leaflet-popup-content, .leaflet-tooltip,
+      .info.legend, .dataTables_wrapper, .selectize-input, .selectize-dropdown {
+        font-family: 'Nunito Sans', sans-serif;
+      }
 
       /* ── Base layout stabilization ────────────────────────────────────
          Without an explicit height/width here, html/body only take the
@@ -735,6 +847,8 @@ ui <- page_navbar(
         text-decoration-thickness: 2px;
       }
       .navbar-toggler { margin: 20px 32px; }
+      /* Logo + title act as a home button back to the map */
+      .brand-wrap { cursor: pointer; }
 
       /* ── Cards ──────────────────────────────────────────────────────── */
       .card { border: none !important; box-shadow: 0 2px 14px rgba(0,0,0,0.07); }
@@ -799,11 +913,27 @@ ui <- page_navbar(
       }
       .about-box p:last-child { margin-bottom: 0; }
 
+      /* ── About popup: tighter margins, no blue accent line ───────────── */
+      .about-box.about-box-modal {
+        border-left: none;
+        padding: 6px 8px;
+        margin-bottom: 0;
+      }
+      .modal-body:has(.about-box-modal) { padding: 8px 12px; }
+      .modal-header:has(+ .modal-body .about-box-modal) { padding: 10px 14px; }
+      .modal-footer:has(~ .modal-body .about-box-modal),
+      .modal-body:has(.about-box-modal) + .modal-footer { padding: 8px 12px; }
+
       /* ── Instruction box ────────────────────────────────────────────── */
       .instruction-box {
         background: #e8f0fe; border-radius: 8px;
         padding: 10px 13px; margin-top: 4px;
         font-size: 15px; color: #1a3a6b; line-height: 1.45;
+      }
+
+      /* ── Small helper text under a filter heading ───────────────────── */
+      .filter-help {
+        font-size: 15px; color: #888; margin: 0 0 8px 0; line-height: 1.4;
       }
 
       /* ── Org panel ──────────────────────────────────────────────────── */
@@ -1049,6 +1179,12 @@ ui <- page_navbar(
       // always in the DOM (see #org-detail-drawer) - only this class
       // toggles, which is what lets the CSS transition play both ways
       // instead of the panel just popping in/out.
+      // Clicking the logo/title sends the person back to the map home view.
+      $(document).on('click', '.brand-wrap', function(e) {
+        e.preventDefault();
+        Shiny.setInputValue('go_home', Date.now(), {priority: 'event'});
+      });
+
       Shiny.addCustomMessageHandler('toggleOrgDrawer', function(open) {
         var el = document.getElementById('org-detail-drawer');
         if (!el) return;
@@ -1092,28 +1228,22 @@ ui <- page_navbar(
         width   = 400,
         open    = list(desktop = "open", mobile = "closed"),
         padding = "16px",
-        div(class = "about-box",
-            div(class = "about-title", "About the Map"),
-            tags$p("The Ginsberg Center began tracking community partner relationships in Salesforce in 2017.
-                  The data on this map comes from those Salesforce records, so the earliest relationship
-                  that may appear is January 2017."),
-            tags$p("This map represents relationships documented in our Salesforce system and is not a
-                  complete history of the Ginsberg Center\u2019s work with community partners. Ginsberg
-                  Center has worked with communities and organizations for many years prior to adopting
-                  Salesforce, and some of our current relationships began before 2017. Likewise, some
-                  former community partners may no longer be active or may not appear because of how
-                  relationships are recorded in Salesforce."),
-            tags$p("As a result, the number of years shown for a relationship may not reflect the full
-                  length of our relationship with a community partner. A relationship that began before
-                  2017, for example, may appear as beginning in 2017 because that is the earliest point
-                  represented in this dataset."),
-            tags$p("We share this map as a way to visualize the community partnerships documented in our
-                  current data, not to define the full history, depth, or significance of Ginsberg
-                  Center\u2019s relationships with communities.")
-        ),
         tags$div(class = "instruction-box", style = "margin-bottom:18px;",
                  tags$strong("Click a marker"), " on the map to view organization details and matched projects."
         ),
+        
+        # ── Organization search: jump straight to an account on the map ──
+        tags$p(class = "sidebar-section-label", "Find an Organization"),
+        selectizeInput(
+          "org_search", label = NULL,
+          choices  = c("", sort(unique(map_orgs$Account.Name))),
+          selected = "",
+          width    = "100%",
+          options  = list(placeholder = "Search by organization name\u2026")
+        ),
+        tags$hr(style = "margin: 6px 0 16px 0; border-color: #e8edf2;"),
+        
+        # ── Filters now come first; the About box moved to the bottom ────
         tags$div(class = "infographic-section-title", "Filters"),
         uiOutput("map_result_count"),
         tags$p(class = "sidebar-section-label", "Partner Status"),
@@ -1126,7 +1256,11 @@ ui <- page_navbar(
           "recent_match_filter",
           label = paste0("Only show orgs with a match in the last 2 fiscal years (",
                          paste(recent_fys, collapse = " or "), ")"),
-          value = TRUE
+          value = FALSE
+        ),
+        tags$p(
+          class = "filter-help", style = "margin-top:-4px;",
+          "Fiscal years run July 1 \u2013 June 30 (e.g., FY26 = July 1, 2025 \u2013 June 30, 2026)."
         ),
         tags$hr(style = "margin: 14px 0; border-color: #e8edf2;"),
         tags$div(
@@ -1146,12 +1280,26 @@ ui <- page_navbar(
         ),
         uiOutput("priority_selected_tags"),
         tags$hr(style = "margin: 14px 0; border-color: #e8edf2;"),
+        
+        # Shared note: the next three filters describe matches, not orgs.
+        tags$div(
+          class = "instruction-box", style = "margin-bottom:12px;",
+          tags$strong("Note: "),
+          "The Skill Area, Form of Engagement, and School / College / Unit filters apply to ",
+          tags$em("matches"), " (projects between a community partner and U-M), not to the ",
+          "organizations themselves. Selecting one shows organizations that have at least ",
+          "one match with that attribute."
+        ),
         tags$div(
           style = "display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;",
           tags$p(class = "sidebar-section-label", style = "margin:0;", "Skill Area"),
           if (length(skill_choices) > 0)
             actionLink("clear_skill_filter", "Clear",
                        style = "font-size: 15px; color:#aaa; text-decoration:none;")
+        ),
+        tags$p(
+          class = "filter-help",
+          "The type of expertise a match called for (e.g., Data, Evaluation & Research)."
         ),
         if (length(skill_choices) > 0) {
           tagList(
@@ -1175,6 +1323,10 @@ ui <- page_navbar(
           if (length(engagement_choices) > 0)
             actionLink("clear_engagement_filter", "Clear",
                        style = "font-size: 15px; color:#aaa; text-decoration:none;")
+        ),
+        tags$p(
+          class = "filter-help",
+          "How U-M students, faculty, or staff worked with the partner (e.g., a course-based project or a volunteer opportunity)."
         ),
         if (length(engagement_choices) > 0) {
           tagList(
@@ -1213,7 +1365,12 @@ ui <- page_navbar(
             uiOutput("scu_selected_tags")
           )
         } else
-          tags$p(style = "font-size: 15px;color:#bbb;font-style:italic;", "No match data available yet.")
+          tags$p(style = "font-size: 15px;color:#bbb;font-style:italic;", "No match data available yet."),
+        
+        # ── Reopen the About popup ──────────────────────────────────────
+        tags$hr(style = "margin: 18px 0; border-color: #e8edf2;"),
+        actionLink("show_about", "\u2139\uFE0F About this map",
+                   style = "font-size: 15px; font-weight:600; color:#00274C; text-decoration:none;")
       ),
       div(
         class = "html-fill-item html-fill-container",
@@ -1292,7 +1449,7 @@ ui <- page_navbar(
                 c("Category 1\u20139", "Up to nine Community Priority tags per org, from the new accounts export's picklist. Already at the right granularity for map coloring/filtering, so each is used directly (see Community Priority Groups below) rather than rolled up further."),
                 c("Website", "Joined in from a separate file, websites.csv, by account name."),
                 c("Latitude / Longitude", "Geocoded coordinates. A few rows had missing/bad source addresses that geocoded to bogus points; those are either manually corrected or, if no address exists at all, excluded from the map and listed on the \u201cAccounts with No Geographic Data\u201d tab instead."),
-                c("Total Matches", "Whole-number count of matches per org, from Salesforce."),
+                c("All-Time Matches", "Cumulative whole-number count of all matches per org over time, from Salesforce. This is different from the fiscal-year match counts shown on the Matches tab, which only cover the fiscal years in the matches data."),
                 c("Created Date (\u201cPartner Since\u201d)", "Date the org was added to Salesforce, shown as just the year in the \u201cPartner Since\u201d field.")
               ))
             ),
@@ -1307,12 +1464,13 @@ ui <- page_navbar(
                 c("Initiative: Initiative Name \u2192 Account Name \u2192 Org",
                   "Which community partner the match belongs to. The export itself only has combined \u201cOrgAbbrev: Project Title\u201d text, not a clean org field, so Account Name is resolved by joining each match's ID against the old tracking workbook's \u201cInitiative Account\u201d column, with a small manual override table and district-level fallbacks (e.g. a school match with no school-specific account falls back to the district) for the few that still don't resolve."),
                 c("Initiative: Initiative Name \u2192 Project", "Name/title of the specific match or project (kept as-is, combined org+title text)."),
-                c("Skill Areas \u2192 Category", "The skill/expertise area(s) the match called for \u2014 already at the group level in this export (e.g. \u201cData, Evaluation & Research\u201d)"),
-                c("Form of Engagement \u2192 Offering", "What kind of engagement the match was (e.g. a course-based project, a volunteer opportunity). Powers the \u201cForm of Engagement\u201d filter."),
+                c("Match: Match Name \u2192 Match Count", "Identifies each individual match. One project can contain several matches (e.g. many tutors under one literacy-tutoring initiative); every \u201cmatches\u201d number in the app counts individual matches, and match cards show how many matches sit under each project."),
+                c("Skill Areas \u2192 Category", "The type of skill or expertise the match called for \u2014 already at the group level in this export (e.g. \u201cData, Evaluation & Research\u201d)."),
+                c("Form of Engagement \u2192 Offering", "How U-M students, faculty, or staff worked with the partner (e.g. a course-based project, a volunteer opportunity). Powers the \u201cForm of Engagement\u201d filter."),
                 c("Resource Offering \u2192 Resource.Offering", "The specific course, program, or semester the match ran under (e.g. \u201cFY25 Fall Rackham Intern Fellows\u201d). Shown as-is on each match card for context."),
-                c("UM Connection \u2192 UM.Connection", "The U-M school, college, or unit involved in this match. Powers the \u201cSchool/College/Unit\u201d filter and is shown on each match card \u2014 this is match-level, not an org-level attribute, since the same org can have matches through different units."),
+                c("UM Connection \u2192 UM.Connection", "The U-M school, college, or unit involved in this match (including \u201cGinsberg-Sponsored Program\u201d for matches run through the Center's own programs). Powers the \u201cSchool/College/Unit\u201d filter and is shown on each match card \u2014 this is match-level, not an org-level attribute, since the same org can have matches through different units."),
                 c("Match Completed Date \u2192 Completed", "When the match was marked complete."),
-                c("Fiscal Year", "Derived from Completed - fiscal year runs July\u2013June, so a date in Sept 2024 is FY25.")
+                c("Fiscal Year", "Derived from Completed. The fiscal year runs July 1 \u2013 June 30, so a date in Sept 2024 is FY25 (FY25 = July 1, 2024 \u2013 June 30, 2025).")
               ))
             ),
             
@@ -1336,12 +1494,12 @@ ui <- page_navbar(
             accordion_panel(
               "Filters on the Map Tab",
               field_table(list(
-                c("Partner Status", "Active / Lead / All."),
-                c("Recent match (last 2 FYs)", "Toggle \u2014 shows only orgs with at least one match in the two most recent fiscal years found in the matches data. Checked by default."),
+                c("Partner Status", "Organization-level. Active / Lead / All."),
+                c("Recent match (last 2 FYs)", "Toggle \u2014 shows only orgs with at least one match in the two most recent fiscal years found in the matches data (fiscal years run July 1 \u2013 June 30). Unchecked by default, so all community organizations are shown."),
                 c("Community Priority", "Org-level. An org qualifies if any of its Category 1\u20139 tags matches a selected value."),
-                c("Form of Engagement", "Match-level. An org qualifies if any of its matches has a selected engagement type."),
-                c("Skill Area", "Match-level. An org qualifies if any of its matches has a selected skill area."),
-                c("School / College / Unit", "Match-level, from UM Connection. An org qualifies if any of its matches involved a selected U-M school/college/unit.")
+                c("Form of Engagement", "Match-level: filters matches, not organizations. An org qualifies if any of its matches has a selected engagement type."),
+                c("Skill Area", "Match-level: filters matches, not organizations. An org qualifies if any of its matches has a selected skill area."),
+                c("School / College / Unit", "Match-level, from UM Connection: filters matches, not organizations. An org qualifies if any of its matches involved a selected U-M school/college/unit.")
               ))
             ),
             
@@ -1351,7 +1509,8 @@ ui <- page_navbar(
                 style = "font-size: 15px;color:#555;line-height:1.7;padding-left:20px;",
                 tags$li(paste0(length(no_geo_names), " accounts have no address on file at all and can't be geocoded. They're excluded from the map and listed on the \u201cAccounts with No Geographic Data\u201d tab.")),
                 tags$li("Two accounts (Detroit People's Platform; Next Chapter Bookclub of Saline) had bad source addresses that geocoded to another country. Both were manually corrected with verified addresses/coordinates."),
-                tags$li("The Infographics tab's Southeast Michigan / Rest of Michigan split is a rough latitude/longitude bounding-box approximation, not actual county boundaries.")
+                tags$li("The Infographics tab's Southeast Michigan / Rest of Michigan split is a rough latitude/longitude bounding-box approximation, not actual county boundaries."),
+                tags$li("All-Time Matches comes from Salesforce, while the match cards come from the FY25\u2013FY26 matches workbook, so an org's all-time number will usually be larger than the sum of its fiscal-year matches.")
               )
             )
           )
@@ -1385,7 +1544,7 @@ ui <- page_navbar(
             div(
               class = "chart-panel",
               tags$div(class = "chart-card-title", "Where Our Partners Are Located"),
-              plotlyOutput("geo_donut", height = "260px")
+              plotlyOutput("geo_donut", height = "340px")
             ),
             div(
               class = "chart-panel",
@@ -1406,11 +1565,15 @@ ui <- page_navbar(
       card(
         card_body(
           tags$div(class = "infographic-section-title", "Matches Over Time"),
+          tags$p(
+            style = "font-size: 15px;color:#888;margin-bottom:12px;",
+            "Fiscal years run July 1 \u2013 June 30 (e.g., FY26 = July 1, 2025 \u2013 June 30, 2026)."
+          ),
           
           div(
             class = "chart-panel",
             style = "margin-bottom:18px;",
-            tags$div(class = "chart-card-title", "Partners With the Most Matches (All-Time)"),
+            tags$div(class = "chart-card-title", leaderboard_title),
             plotlyOutput("leaderboard_bar", height = "320px")
           ),
           
@@ -1471,6 +1634,12 @@ ui <- page_navbar(
               tags$p("The Ginsberg Center began tracking community partner relationships in Salesforce in 2017.
                     The account data on this map comes from those Salesforce records, and the matches shown
                     come from the FY25 and FY26 match-tracking spreadsheet."),
+              tags$p("Fiscal years run July 1 \u2013 June 30. For example, FY26 covers July 1, 2025 through
+                    June 30, 2026."),
+              tags$p("\u201cAll-Time Matches\u201d is the cumulative number of matches an organization has had
+                    over time, from Salesforce. The match cards and fiscal-year counts shown for each
+                    organization only cover the fiscal years in the match-tracking spreadsheet, so the
+                    all-time number will usually be larger."),
               tags$p("This map is not a complete history of the Center's work, as relationships that predate
                     Salesforce, or that aren't fully reflected in how matches are recorded, may be under-
                     represented here. Treat this project as a current, evolving snapshot instead of a definitive record.")
@@ -1494,6 +1663,20 @@ ui <- page_navbar(
 # ── Server ────────────────────────────────────────────────────────────────────
 
 server <- function(input, output, session) {
+  # Show the About popup as soon as the page loads; closing it reveals the map.
+  showModal(about_modal())
+  observeEvent(input$show_about, showModal(about_modal()))
+  
+  # Logo click: switch to the Map tab, close any open org panel, reset the view.
+  observeEvent(input$go_home, {
+    nav_select("main_nav", "Map")
+    selected_org(NULL)
+    leafletProxy("map") |>
+      clearGroup("highlight") |>
+      clearPopups() |>
+      setView(lng = -83.5, lat = 42.4, zoom = 9)
+  })
+  
   # Logo Output
   # Does an org match any selected focus area group?
   org_matches <- function(org_row, selected_groups) {
@@ -1532,6 +1715,7 @@ server <- function(input, output, session) {
   
   # ── Live result count, shown at the top of the Filters section ───────────
   result_count <- reactiveVal(nrow(map_orgs))
+  visible_orgs <- reactiveVal(map_orgs$Account.Name)
   
   output$map_result_count <- renderUI({
     n <- result_count()
@@ -1602,6 +1786,10 @@ server <- function(input, output, session) {
       scu_orgs <- projects |> filter(UM.Connection %in% scu) |> pull(Org) |> unique()
       base     <- base |> filter(Account.Name %in% scu_orgs)
     }
+    
+    # Remember which orgs are on the map right now, so the search box can
+    # tell whether a searched org is hidden by the current filters.
+    visible_orgs(base$Account.Name)
     
     leafletProxy("map") |>
       clearMarkers() |>
@@ -1704,7 +1892,7 @@ server <- function(input, output, session) {
   # ── Clear every filter on the Map tab, back to its default state ──────────
   observeEvent(input$clear_all_filters, {
     updateRadioButtons(session, "status_filter", selected = "All")
-    updateCheckboxInput(session, "recent_match_filter", value = TRUE)
+    updateCheckboxInput(session, "recent_match_filter", value = FALSE)
     updateSelectInput(session, "priority_filter", selected = character(0))
     updateSelectInput(session, "skill_filter", selected = character(0))
     updateSelectInput(session, "engagement_filter", selected = character(0))
@@ -1749,6 +1937,48 @@ server <- function(input, output, session) {
     }
   })
   
+  # ── Organization search: fly to the org, highlight it, open its panel ────
+  observeEvent(input$org_search, {
+    nm <- input$org_search
+    if (is.null(nm) || !nzchar(nm)) return(invisible(NULL))
+    
+    org <- map_orgs |> filter(Account.Name == nm)
+    if (nrow(org) == 0) return(invisible(NULL))
+    
+    # The org exists but the current filters are hiding it from the map.
+    if (!(nm %in% visible_orgs())) {
+      showNotification(
+        paste0(nm, " is hidden by the current filters. Click \u201cClear all filters\u201d to see it."),
+        type = "warning", duration = 8
+      )
+      updateSelectizeInput(session, "org_search", selected = "")
+      return(invisible(NULL))
+    }
+    
+    lng <- org$longitude[1]
+    lat <- org$latitude[1]
+    
+    selected_org(nm)
+    leafletProxy("map") |>
+      clearGroup("highlight") |>
+      clearPopups() |>
+      setView(lng = lng, lat = lat, zoom = 15) |>
+      addCircleMarkers(
+        lng         = lng,
+        lat         = lat,
+        radius      = 16,
+        color       = "#FFD700",
+        fillOpacity = 0,
+        weight      = 3,
+        opacity     = 1,
+        group       = "highlight",
+        options     = pathOptions(interactive = FALSE)
+      )
+    
+    # Clear the box so the same org can be searched for again later.
+    updateSelectizeInput(session, "org_search", selected = "")
+  }, ignoreInit = TRUE)
+  
   # Clicking blank map clears highlight and popup only
   # (do NOT reset selected_org — marker clicks propagate to map_click too)
   observeEvent(input$map_click, {
@@ -1777,67 +2007,93 @@ server <- function(input, output, session) {
     )
     addr <- paste(addr_parts[addr_parts != "" & !is.na(addr_parts)], collapse = "\n")
     
+    # One match card, built from one row of org_projects.
+    make_match_card <- function(p) {
+      fy_bg  <- if (isTRUE(p$FY == "FY25")) "#4e79a7" else "#FFCB05"
+      fy_txt <- if (isTRUE(p$FY == "FY25")) "#fff"    else "#1a1a1a"
+      tags$div(
+        class = paste("match-card", tolower(p$FY)),
+        # Top row: FY badge + date
+        tags$div(
+          style = "display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:6px;",
+          tags$span(
+            style = paste0("background:", fy_bg, ";color:", fy_txt,
+                           ";padding:2px 9px;border-radius:20px;font-size: 15px;font-weight:700;"),
+            if (is.na(p$FY)) "No date" else p$FY
+          ),
+          if (!is.na(p$Completed))
+            tags$span(
+              style = "font-size: 15px; color:#bbb; white-space:nowrap; margin-left:4px;",
+              paste0("Completed: ", format(p$Completed, "%b %d, %Y"))
+            )
+        ),
+        # Project title
+        tags$p(
+          style = "font-size: 15px; font-weight:600; color:#1a1a1a; margin:0 0 5px 0;",
+          p$Project
+        ),
+        if (p$Match.Count > 1)
+          tags$p(
+            style = "font-size: 15px; color:#666; margin:0 0 4px 0;",
+            tags$strong(style = "color:#00274C;", "Matches under this project: "), p$Match.Count
+          ),
+        # Resource Offering: the course/program/semester this match ran
+        # under (e.g. "FY25 Fall Rackham Intern Fellows"), for context.
+        if (!is.na(p$Resource.Offering))
+          tags$p(
+            style = "font-size: 15px; color:#666; margin:0 0 2px 0;",
+            tags$strong(style = "color:#00274C;", "Resource Offering: "), p$Resource.Offering
+          ),
+        # Aggregated skill areas + form of engagement for this match
+        if (!is.na(p$Skill.Areas))
+          tags$p(
+            style = "font-size: 15px; color:#666; margin:0 0 2px 0;",
+            tags$strong(style = "color:#00274C;", "Skill Areas: "), p$Skill.Areas
+          ),
+        if (!is.na(p$Forms.of.Engagement))
+          tags$p(
+            style = "font-size: 15px; color:#666; margin:0 0 2px 0;",
+            tags$strong(style = "color:#00274C;", "Form of Engagement: "), p$Forms.of.Engagement
+          ),
+        # School/College/Unit: the U-M school, college, or unit involved
+        # in this match, from the matches data's UM Connection column.
+        if (!is.na(p$UM.Connection))
+          tags$p(
+            style = "font-size: 15px; color:#666; margin:0;",
+            tags$strong(style = "color:#00274C;", "School/College/Unit: "), p$UM.Connection
+          )
+      )
+    }
+    
     # Build match cards - one per actual match (see projects_agg above),
-    # not one per skill-area tag that match happened to carry.
+    # not one per skill-area tag that match happened to carry. Cards are
+    # grouped under a header per fiscal year that states that year's count,
+    # so these numbers can't be mistaken for the org's All-Time Matches.
     if (nrow(org_projects) == 0) {
       proj_html <- tags$p(
         style = "color:#aaa; font-style:italic; font-size: 15px;",
         "No matched projects on record."
       )
     } else {
-      rows <- lapply(seq_len(nrow(org_projects)), function(i) {
-        p      <- org_projects[i, ]
-        fy_bg  <- if (p$FY == "FY25") "#4e79a7" else "#FFCB05"
-        fy_txt <- if (p$FY == "FY25") "#fff"    else "#1a1a1a"
-        tags$div(
-          class = paste("match-card", tolower(p$FY)),
-          # Top row: FY badge + date
-          tags$div(
-            style = "display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:6px;",
-            tags$span(
-              style = paste0("background:", fy_bg, ";color:", fy_txt,
-                             ";padding:2px 9px;border-radius:20px;font-size: 15px;font-weight:700;"),
-              p$FY
-            ),
-            if (!is.na(p$Completed))
-              tags$span(
-                style = "font-size: 15px; color:#bbb; white-space:nowrap; margin-left:4px;",
-                paste0("Completed: ", format(p$Completed, "%b %d, %Y"))
-              )
-          ),
-          # Project title
-          tags$p(
-            style = "font-size: 15px; font-weight:600; color:#1a1a1a; margin:0 0 5px 0;",
-            p$Project
-          ),
-          # Resource Offering: the course/program/semester this match ran
-          # under (e.g. "FY25 Fall Rackham Intern Fellows"), for context.
-          if (!is.na(p$Resource.Offering))
+      fy_key    <- ifelse(is.na(org_projects$FY), "No completion date", org_projects$FY)
+      fy_groups <- split(seq_len(nrow(org_projects)), fy_key)
+      proj_html <- tagList(
+        tags$p(
+          style = "font-size: 15px; color:#888; margin:0 0 8px 0; line-height:1.4;",
+          "Matches by fiscal year (July 1 \u2013 June 30). These counts cover only the fiscal years in the match-tracking data, not the all-time total."
+        ),
+        lapply(names(fy_groups), function(fy) {
+          idx <- fy_groups[[fy]]
+          tagList(
             tags$p(
-              style = "font-size: 15px; color:#666; margin:0 0 2px 0;",
-              tags$strong(style = "color:#00274C;", "Resource Offering: "), p$Resource.Offering
+              style = "font-size: 15px; font-weight:700; color:#00274C; margin:10px 0 6px 0;",
+              paste0(fy, ": ", sum(org_projects$Match.Count[idx]), " match",
+                     if (sum(org_projects$Match.Count[idx]) != 1) "es" else "")
             ),
-          # Aggregated skill areas + form of engagement for this match
-          if (!is.na(p$Skill.Areas))
-            tags$p(
-              style = "font-size: 15px; color:#666; margin:0 0 2px 0;",
-              tags$strong(style = "color:#00274C;", "Skill Areas: "), p$Skill.Areas
-            ),
-          if (!is.na(p$Forms.of.Engagement))
-            tags$p(
-              style = "font-size: 15px; color:#666; margin:0 0 2px 0;",
-              tags$strong(style = "color:#00274C;", "Form of Engagement: "), p$Forms.of.Engagement
-            ),
-          # School/College/Unit: the U-M school, college, or unit involved
-          # in this match, from the matches data's UM Connection column.
-          if (!is.na(p$UM.Connection))
-            tags$p(
-              style = "font-size: 15px; color:#666; margin:0;",
-              tags$strong(style = "color:#00274C;", "School/College/Unit: "), p$UM.Connection
-            )
-        )
-      })
-      proj_html <- tagList(rows)
+            lapply(idx, function(i) make_match_card(org_projects[i, ]))
+          )
+        })
+      )
     }
     
     tagList(
@@ -1864,13 +2120,13 @@ server <- function(input, output, session) {
           )
       ),
       
-      # ── Stats: total matches + partnership length ────────────────────────
+      # ── Stats: all-time matches + partnership length ─────────────────────
       tags$div(
         style = "display:flex; gap:22px; margin-bottom:14px;",
         tags$div(
           tags$p(
             style = "font-size: 15px;font-weight:700;text-transform:uppercase;letter-spacing:0.09em;color:#00274C;margin-bottom:3px;",
-            "Total Matches"
+            "All-Time Matches"
           ),
           if (!is.na(org$Total.Matches))
             tags$p(style = "font-size: 16px;font-weight:700;color:#1a1a1a;margin:0;", org$Total.Matches)
@@ -1950,7 +2206,7 @@ server <- function(input, output, session) {
           )
         ),
         nav_panel(
-          paste("Matches", if (nrow(org_projects) > 0) paste0("(", nrow(org_projects), ")")),
+          paste("Matches by Fiscal Year", if (nrow(org_projects) > 0) paste0("(", sum(org_projects$Match.Count), ")")),
           tags$div(style = "padding-top:10px;", proj_html)
         )
       ),
